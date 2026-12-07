@@ -1,0 +1,32 @@
+{
+  "name": "galactic-hash-vault",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Academic prototype: post quantum hash-gated vault. Unaudited.",
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "compile": "hardhat compile",
+    "node": "hardhat node",
+    "clean": "rimraf .next artifacts cache"
+  },
+  "dependencies": {
+    "next": "14.2.5",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "viem": "^2.21.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.14.0",
+    "@types/react": "^18.3.3",
+    "@types/react-dom": "^18.3.0",
+    "hardhat": "2.19.5",
+    "rimraf": "^5.0.0",
+    "ts-node": "^10.9.2",
+    "typescript": "^5.5.4"
+  },
+  "engines": {
+    "node": ">=18.17"
+  }
+}
