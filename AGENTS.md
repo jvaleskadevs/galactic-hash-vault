@@ -1,6 +1,3 @@
-## AGENTS.md
-
-```markdown
 # AGENTS.md
 
 Onboarding for anyone (human or agent) picking this up cold. Read this before the code.
@@ -187,4 +184,3 @@ npm run clean               # wipe .next, artifacts, cache
 - Don't describe the race as theft. It is grief; the attacker cannot cash. Name the in-flight
   make as the one exception.
 - Don't claim it's audited or safe for real funds.
-```

@@ -1,4 +1,3 @@
-```markdown
 # Hash-Chain Authorisation for Ethereum Vaults: A Three-Chain Construction with Committed Rotation Against Classical and Quantum Attacks on ECDLP
 
 *Technical note — prototype cryptography. Unaudited.*
@@ -165,4 +164,3 @@ Authorising settlement by hash preimage, with a commit–reveal payload and a sp
 [17] J. Poon, T. Dryja, *The Bitcoin Lightning Network*, 2016.
 [18] EIP-4337, *Account Abstraction Using Alt Mempool*, 2021–.
 [19] M. Bellare, S. Miner, "A forward-secure digital signature scheme," *CRYPTO* 1999.
-```

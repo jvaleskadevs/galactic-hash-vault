@@ -1,6 +1,5 @@
 ## README
 
-```markdown
 # Hash-Chain Vault
 
 A tiny experimental vault for Ethereum. Instead of a private key, it is unlocked with
@@ -217,6 +216,10 @@ Add `http://127.0.0.1:8545`, chain id `31337`. Import a test account Hardhat pri
 Then: **Connect**, **Deploy**, **Build chains**, **Arm**, **Fund**, then **Prepare** and
 **Make**. **Reload** when the books run low.
 
+## Learn more
+
+- Check [CRYPTOGRAPHY](/CRYPTOGRAPHY.md) and [AGENTS](/AGENTS.md)
+
 ## Files
 
 - `contracts/HashVault.sol` — the vault.
@@ -232,4 +235,3 @@ Then: **Connect**, **Deploy**, **Build chains**, **Arm**, **Fund**, then **Prepa
 - Pollard's rho and the Shoup bound — why 128-bit keys mean 128-bit security.
 
 Built for study. Fork it, break it, learn from it.
-```
