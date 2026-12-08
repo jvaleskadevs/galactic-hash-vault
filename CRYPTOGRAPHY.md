@@ -4,7 +4,7 @@
 
 ## Abstract
 
-Ethereum authorisation is overwhelmingly built on the elliptic-curve discrete logarithm problem (ECDLP) over secp256k1, whose generic security is $\approx 2^{128}$. A recent, still-unconfirmed claim of a subexponential classical ECDLP advance would reduce that to $\approx 2^{85}$. We describe a vault whose *settlement* path is authorised by hash preimage rather than ECDLP, using independent one-time hash chains, a commit–reveal payload, and a third chain that rotates the first two. We analyse the construction against a classical adversary (including the $2^{85}$ scenario) and a quantum adversary (Shor, Grover). The settlement path retains $\approx 2^{256}$ classical and $\approx 2^{128}$ quantum preimage security; the residual ECDSA dependency is confined to the *prepare* and *rearm* paths and, on compromise, degrades to denial of service rather than theft. The rotation chain extends the lifetime without the deployer key: its links commit, in advance, to the successor generation's heads, so a key-holder can consume a rotation but cannot choose where the next generation points. All chains derive from one master secret, which makes the rotation schedule computable before deployment.
+Ethereum authorisation is overwhelmingly built on the elliptic-curve discrete logarithm problem (ECDLP) over secp256k1, whose generic security is $\approx 2^{128}$. A recent, still-unconfirmed claim of a subexponential classical ECDLP advance would reduce that to $\approx 2^{85}$. We describe a vault whose *settlement* path is authorised by hash preimage rather than ECDLP, using independent one-time hash chains, a commit–reveal payload, and a third chain that rotates the first two. We analyse the construction against a classical adversary (including the $2^{85}$ scenario) and a quantum adversary (Shor, Grover). The settlement path retains $\approx 2^{256}$ classical and $\approx 2^{128}$ quantum preimage security; the residual ECDSA dependency is confined to the *prepare* and, on compromise, degrades to denial of service rather than theft. The rotation chain extends the lifetime without the deployer key: its links commit, in advance, to the successor generation's heads, so a key-holder can consume a rotation but cannot choose where the next generation points. All chains derive from one master secret, which makes the rotation schedule computable before deployment.
 
 ## 1. Introduction
 
@@ -25,6 +25,7 @@ A vault in which:
 - the *authorisation to settle* is a hash-chain preimage;
 - the *payload* (recipient, amount) is bound by commitment before settlement;
 - the *authority to prepare* is split between an ECDSA owner gate and a second hash chain, so that compromise of the ECDSA key yields grief only;
+- the *authority to prepare with signature* allows an owner whose account has been swept to still call prepare;
 - the *authority to rotate* is split between the ECDSA gate and a third chain whose links pre-commit the successor heads, so a key-holder can burn a rotation but cannot aim it.
 
 ## 3. Background
@@ -57,9 +58,9 @@ $$p_{i-1} = H(D,\text{"P"},g,i-1,p_i), \qquad m_{i-1} = H(D,\text{"M"},g,i-1,m_i
 
 and uniform tails $p_N, m_N$. A third chain $R = (r_0,\dots,r_K)$ enumerates generations, with uniform tail $r_K$ and
 
-$$r_j = H(D,\text{"R"},j,P_{j+2,0},M_{j+2,0},r_{j+1})$$
+$$r_j = H(D,\text{"R"},j,P_{j+2,0},M_{j+2,0},N_P,N_M,r_{j+1})$$
 
-so link $r_j$ commits the heads of generation $j+2$, the generation a rotation at counter $j$ installs.
+so link $r_j$ commits the heads and the declared lengths of generation $j+2$, the generation a rotation at counter $j$ installs.
 
 State: heads $\gamma_P,\gamma_M,\gamma_R$, indices $i_P,i_M,j$, generation $g$, commitment $c = H(t,a)$. The amount is not stored; it is re-supplied at settlement and re-hashed. Chains are built tail-to-head: to fix $p_{i-1}$ one needs $p_i$, so a chain is fully computed before use. Each element is single-use.
 
@@ -75,17 +76,30 @@ The cost is concentration. $S$ is a single point: whoever holds it holds all $K 
 
 **Arm.** Owner sets $\gamma_P = p_0$, $\gamma_M = m_0$, $\gamma_R = r_0$, $g = 1$.
 
-**Prepare** (owner only, $\mathrm{msg.sender} = \text{owner}$): check $H(D,\text{"P"},g,i_P,w) = \gamma_P$; set $\gamma_P \leftarrow w$, $i_P \leftarrow i_P+1$, $c \leftarrow H(t,a)$.
+**Prepare** (owner only, $\mathrm{msg.sender} = \text{owner}$): check $H(D,\text{"P"},g,i_P,w) = \gamma_P$; set $\gamma_P \leftarrow w$, $i_P \leftarrow i_P+1$, $c \leftarrow H(t,a)$. The signed form (§4.5) performs the same checks with any caller
 
 **Make** (permissionless): check $H(t,a) = c$ and $H(D,\text{"M"},g,i_M,w) = \gamma_M$; pay $a$ to $t$; set $\gamma_M \leftarrow w$, $i_M \leftarrow i_M+1$.
 
-**Rearm** (owner only): check $H(D,\text{"R"},j,\gamma_P',\gamma_M',w) = \gamma_R$; set $g \leftarrow g+1$, $\gamma_P \leftarrow \gamma_P'$, $\gamma_M \leftarrow \gamma_M'$, $\gamma_R \leftarrow w$, $i_P \leftarrow 0$, $i_M \leftarrow 0$, $j \leftarrow j+1$.
+**Rearm** (permissionless): check $H(D,\text{"R"},j,\gamma_P',\gamma_M',w) = \gamma_R$; set $g \leftarrow g+1$, $\gamma_P \leftarrow \gamma_P'$, $\gamma_M \leftarrow \gamma_M'$, $\gamma_R \leftarrow w$, $i_P \leftarrow 0$, $i_M \leftarrow 0$, $j \leftarrow j+1$.
 
 ### 4.4 Rationale
 
 The payload is deliberately *not* in the $P$-link hash, so recipient and amount are chosen at prepare time. The $P$ chain advances on every prepare, so once a prepare lands no party lacking $p_{i_P+1}$ can re-prepare; $c$ is therefore frozen and the make is untouchable. The $M$ chain gates settlement with a secret no ECDSA compromise yields.
 
-Rotation splits its gate the same way. `msg.sender` keeps strangers from consuming a link; the $R$-link check keeps a key-holder from choosing the successor heads, because $\gamma_P'$ and $\gamma_M'$ sit inside the hash. A key-holder must therefore accept the committed pair, and cannot substitute a pair it controls. The generation counter in the $P$ and $M$ recurrences binds each element to its generation, so an element from a retired generation does not verify afterwards.
+Rotation splits its gate the same way. `msg.sender` keeps strangers from consuming a link; the $R$-link check keeps a key-holder from choosing the successor heads, because $\gamma_P'$ and $\gamma_M'$ and the two lengths sit inside the hash. A key-holder must therefore accept the committed pair, and cannot substitute a pair it controls. The generation counter in the $P$ and $M$ recurrences binds each element to its generation, so an element from a retired generation does not verify afterwards and cannot shorten the successor chains to wedge them or stretch them to outrun the schedule. Rotation carries no ECDSA gate at all, so it survives a
+key break by construction.
+
+### 4.5 Signed prepare
+
+$\mathrm{msg.sender}$-gating presumes the owner holds gas. A sweep can take the balance and
+leave the key, so a second entry point accepts an EIP-712 signature over $(c,w)$ from any
+caller, verified against the owner through `SignatureChecker` (ERC-1271 aware). The signature is
+checked *after* the $P$-link check, so the secret stays mandatory and a forged signature without
+$w$ is inert. The digest binds $c$ and $w$ only: $g$ and $i_P$ are already inside the link, so
+$w$ carries the step binding and no nonce or deadline is required. There is no cancellation
+primitive — re-signing the same $w$ with a different $c$ is a race, and rotation is the
+deterministic kill. The path adds no capability to any class: (A) still needs a copied element,
+(B) can already sign, (C) can forge the signature, and all three still need $w$.
 
 ## 5. Security analysis
 
@@ -98,8 +112,9 @@ Adversary classes: (A) no key, observes mempool; (B) holds owner key (compromise
 - **Redirect a settled payload:** requires $H(t',a') = c$. Preimage, $2^{256}$ classical, $2^{128}$ quantum. (A),(B),(C) cannot redirect.
 - **Forge a make link:** requires preimage of $\gamma_M$ under $H(D,\text{"M"},g,i_M,\cdot)$. $2^{256}$ / $2^{128}$.
 - **Forge a rearm link with chosen heads:** requires preimage of $\gamma_R$ under $H(D,\text{"R"},j,\cdot,\cdot,\cdot)$. $2^{256}$ / $2^{128}$; and the heads supplied must be the committed ones, since they are inside the hash.
-- **Prepare as non-owner:** blocked by two independent conditions — the ECDSA `msg.sender` check and the $P$-link preimage. The first is $2^{128}$ classical and falls to (C) via Shor; the second is $2^{256}$ / $2^{128}$ and survives it, so a forged-key adversary must still supply a copied element and is restricted to the in-flight window of Section 5.3.
-- **Rearm as non-owner:** blocked by ECDSA `msg.sender`; $2^{128}$ classical, broken by (C) via Shor.
+- **Prepare as non-owner:** blocked by two independent conditions — the ECDSA `msg.sender` or a signature check and the $P$-link preimage. The first is $2^{128}$ classical and falls to (C) via Shor; the second is $2^{256}$ / $2^{128}$ and survives it, so a forged-key or forged-signature adversary must still supply a copied element and is restricted to the in-flight window of Section 5.3.
+- **Rearm as non-owner:** the $R$ preimage alone, $2^{256}$/$2^{128}$. There is no ECDSA gate, so
+  Shor does not reach rotation.
 - **Settle without $m$:** blocked by the $M$ chain. $m$ is uniform, not derived from any key, so neither (B) nor (C) obtains it by key means. A key-holder acquires an $m$ element only by copying one out of a make transaction already in flight; if no make is in flight, it cannot settle at all, and the poisoned note is overwritten at the next prepare.
 - **Replay:** single-use elements plus monotone indices; domain tag prevents cross-chain and cross-contract reuse; the generation counter prevents reuse across rotations.
 
@@ -133,11 +148,14 @@ Hash chains for payment are PayWord [15]; one-time chain verification is S/KEY [
 
 ## 7. Quantum analysis
 
-The settlement path is hash preimage: Shor-invariant, Grover-limited to $2^{128}$, which matches the standardised post-quantum level [7,8]. Rotation is preimage-gated too, so a quantum adversary with ECDSA forgery can consume a link but cannot aim it. The residual Shor exposure is the ECDSA owner gate on prepare and on rearm and, separately, any EOA recipient. Full post-quantum status requires replacing both with hash-authenticated accounts (e.g. ERC-4337 [18] with a hash verifier) — then no ECDSA remains on the money path.
+The settlement path is hash preimage: Shor-invariant, Grover-limited to $2^{128}$, which matches the standardised post-quantum level [7,8]. Rotation is preimage-gated too, so a quantum adversary with ECDSA forgery can consume a link but cannot aim it. The residual Shor exposure is the ECDSA owner gate on prepare and, separately, any EOA recipient. Full post-quantum status requires replacing both with hash-authenticated accounts (e.g. ERC-4337 [18] with a hash verifier) — then no ECDSA remains on the money path.
 
 ## 8. Limitations
 
-No formal proof; prototype, unaudited. Chains are finite and cannot be extended in place (a live head admits no cheap continuation), so lifetime rests on the rotation chain: $K$ generations, after which the vault is stuck. Declared lengths are advisory and unenforced, so exhaustion is silent and an exhausted prepare head — one with no preimage — is indistinguishable from a live one until a write is attempted. A pending commitment is not cleared by rotation, so a pre-rotation payload remains settleable in the new generation at $i_M = 0$. Because all chains derive from $S$, a compromise of $S$ reaches every generation at once rather than the current segment. Elements are revealed in calldata and public, which is what permits the in-flight theft of Section 5.3. The commitment hides the payload only between prepare and make. Recipient EOAs remain Shor-breakable. Deployment and arming are one-time ECDSA events.
+No formal proof; prototype, unaudited. Chains are finite and cannot be extended in place (a live head admits no cheap continuation), so lifetime rests on the rotation chain: $K$ generations, after which the vault is stuck. Declared lengths are floored at 15/5/5 and read by the exhaustion guards, but an exhausted
+prepare head — one with no preimage — is still indistinguishable from a live one until a write is
+attempted. Rotation clears any pending commitment, so a pre-rotation payload is dropped rather
+than settling at $i_M = 0$. Because all chains derive from $S$, a compromise of $S$ reaches every generation at once rather than the current segment. Elements are revealed in calldata and public, which is what permits the in-flight theft of Section 5.3. The commitment hides the payload only between prepare and make. Recipient EOAs remain Shor-breakable. Deployment and arming are one-time ECDSA events.
 
 ## 9. Conclusion
 

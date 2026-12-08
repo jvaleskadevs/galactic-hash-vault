@@ -23,7 +23,7 @@ That gives three separate capabilities, and the whole design is about keeping th
 
 - **write a cheque** — needs the owner account *and* the next prepare secret
 - **cash a cheque** — needs the next make secret, and the amount and recipient must match
-- **replace the books** — needs the owner account, the next reload secret, *and* the first
+- **replace the books** — needs the next reload secret, *and* the first
   cheque of both replacement books
 
 ## Who can do what
@@ -99,6 +99,21 @@ everyone **except the owner**, and the owner always can overwrite it. That overw
 loophole, it is the recovery mechanism: if `preparePayment` refused to overwrite, a single
 poisoned cheque would wedge the vault forever.
 
+## Signing a cheque when you have no gas
+
+`preparePayment` is `msg.sender == owner`, which assumes the owner holds gas. A sweep can take
+the balance and leave the key, so `preparePaymentWithSig` lets the owner sign the cheque and
+anyone carry it.
+
+The signature is EIP-712 over `(payloadHash, w)`. It does not cover `generation` or `prepIdx`
+because those are already inside the link — `w` is bound to its step and the signature inherits
+that binding. There is no nonce and no deadline: `w` is the nonce, and its lifetime is the step.
+
+The signature replaces the caller check, not the chain. The hash is verified first, so a forged
+signature with no secret is worthless, and a valid signature with the wrong `w` is worthless.
+The cost is that the secret now travels inside a signature rather than calldata, so the race
+above applies to it unchanged: one step of grief, no theft.
+
 ## Reloading
 
 Books are finite. A third book, the *reload* book, retires the current two and installs the
@@ -107,21 +122,21 @@ link, so an old element cannot be replayed into a new generation.
 
 The reload check hashes the two incoming book-heads together with the reload secret:
 
-$$H(\text{domain}, \text{"R"}, \text{rearmIdx}, \text{gateP}, \text{gateM}, w) = \text{gateRearm}$$
+$$H(\text{domain}, \text{"R"}, \text{rearmIdx}, \text{gateP}, \text{gateM}, \text{pMax}, \text{mMax}, w) = \text{gateRearm}$$
 
-The heads are *inside* the hash. So a reload call must supply all three, and all three must be
-the right ones. Which means:
+The heads are *inside* the hash, and so are the two book lengths. A reload call must supply all
+of them, and all of them must be the ones committed. Which means:
 
-- **An attacker with the key cannot reload.** It has no reload secret and no next heads.
-- **An attacker with the key cannot choose where the next books point**, even if it somehow
-  obtained a reload secret. The heads are already committed.
-
-Reloading is the one path where the key is not even half of the requirement. It needs the key
-*and* the master secret.
+- **An attacker cannot reload.** It has no reload secret.
+- **Nobody can choose where the next books point**, even holding a reload secret. The heads are
+  already committed.
+- **Nobody can shorten the next books** to wedge them, or lengthen them to outrun the schedule.
+  The lengths are committed too.
 
 Note what happens when a prepare book runs out: writing stops until a reload. The vault knows
 the length of every book, so it refuses the write that has nothing behind it instead of failing
-with a bad-secret error. Reloads are the liveness budget and the lifetime is fixed at
+with a bad-secret error. The contract floors the three sizes at 15 prepares, 5 makes and 5 reloads.
+Reloads are the liveness budget and the lifetime is fixed at
 deployment: the reload book cannot be extended, so the count you arm with is the count you
 have.
 
@@ -166,6 +181,8 @@ Protects:
 
 Does not protect:
 - A leaked key while a make is in flight. That is theft, as above.
+- A forged signature, post-quantum. A quantum adversary can mint the EIP-712 signature, so the
+  gasless path falls back to grief — it still cannot produce `w`.
 - A stolen master secret: everything, immediately, to the right people. With the key as well,
   theft outright.
 - An owner who goes quiet. A poisoned note just sits, and the note is not going anywhere.
@@ -186,8 +203,9 @@ The gap is the one named above: a key leak *plus* a make in flight. Narrow, but 
 
 ## Things to try
 
-- Press **Prepare as attacker (#1)**. It fails on the account check, before the hash is even
-  looked at. The secret is useless from the wrong address.
+- Deploy, arm, fund, prepare and make. Complete a full payment flow.
+- Prepare gasless and make. Then replay the same signature from another account — it reverts
+  `BadHash`, the step is spent.
 - Prepare, then change the recipient box and press Make. It refuses — amount and recipient are
   hashed into the commitment.
 - Prepare twice in a row. The second succeeds and overwrites the first. That is the recovery
@@ -223,7 +241,7 @@ Then: **Connect**, **Deploy**, **Build chains**, **Arm**, **Fund**, then **Prepa
 ## Files
 
 - `contracts/HashVault.sol` — the vault.
-- `lib/chain.ts` — derives the books from the master secret, in the browser.
+- `lib/hash-chain.ts` — derives the books from the master secret, in the browser.
 - `app/` — the web page.
 - `hardhat.config.ts`, `package.json` — setup.
 
