@@ -44,15 +44,30 @@ const SECTIONS: Section[] = [
     t: "Why a non-owner cannot prepare",
     b: (
       <p>
-        <code>preparePayment</code> requires <code>msg.sender == owner</code>. A copied p
-        element is useless to an observer: the call reverts before the chain is touched. Only a
-        key-holder can submit a prepare, and only with the current p element — which it can
-        copy out of calldata, giving the one-step race below.
+        <code>preparePayment</code> requires <code>msg.sender == owner</code> or a signature. 
+        A copied p element is useless to an observer: the call reverts before the chain is 
+        touched. Only a key-holder can submit a prepare, and only with the current p element 
+        — which it can copy out of calldata, giving the one-step race on point 6.
       </p>
     ),
   },
   {
     n: "5",
+    t: "Gasless prepare",
+    b: (
+      <>
+        <p>
+          The owner path assumes the key-holder also holds gas. A sweep can leave the key intact
+          and the account empty, so <code>preparePaymentWithSig</code> lets the owner sign an
+          EIP-712 <code>PreparePaymentWithSig(payloadHash, w)</code> and anyone carry it. The hash
+          check runs first, so the signer still needs the secret p element — the signature replaces
+          only <code>msg.sender == owner</code>, never the chain.
+        </p>
+      </>
+    ),
+  },
+  {
+    n: "6",
     t: "The race, and its one exception",
     b: (
       <>
@@ -71,7 +86,7 @@ const SECTIONS: Section[] = [
     ),
   },
   {
-    n: "6",
+    n: "7",
     t: "Broken key = grief, not theft",
     b: (
       <p>
@@ -82,7 +97,7 @@ const SECTIONS: Section[] = [
     ),
   },
   {
-    n: "7",
+    n: "8",
     t: "Generations and keyless re-arm",
     b: (
       <>
@@ -100,7 +115,7 @@ const SECTIONS: Section[] = [
     ),
   },
   {
-    n: "8",
+    n: "9",
     t: "Seeds → tails → gates",
     b: (
       <p>
@@ -114,7 +129,7 @@ const SECTIONS: Section[] = [
     ),
   },
   {
-    n: "9",
+    n: "10",
     t: "Domain separation",
     b: (
       <p>
@@ -126,20 +141,21 @@ const SECTIONS: Section[] = [
     ),
   },
   {
-    n: "10",
+    n: "11",
     t: "Maxima and exhaustion",
     b: (
       <p>
-        <code>prepMax</code>, <code>makeMax</code>, <code>rearmMax</code> are on-chain so you
-        can see how close a chain is. Size p at 2–3× the payment count to absorb grief, m at the
-        payment count, and re-arms to how many times you are willing to roll before migrating.
+        <code>prepMax</code>, <code>makeMax</code>, <code>rearmMax</code> are onchain so you
+        can see how close to its end a chain is. The contract floors them at 15, 5 and 5.
+        Size p at 2–3× the payment count to absorb grief, m at the payment count, and re-arms 
+        to how many times you are willing to roll before migrating.
         On the last generation every make must take the whole balance, so it becomes an exit
         ramp; funding is frozen there.
       </p>
     ),
   },
   {
-    n: "11",
+    n: "12",
     t: "Adversary matrix",
     b: (
       <>
@@ -158,7 +174,7 @@ const SECTIONS: Section[] = [
     ),
   },
   {
-    n: "12",
+    n: "13",
     t: "Quantum note",
     b: (
       <p>
@@ -170,7 +186,7 @@ const SECTIONS: Section[] = [
     ),
   },
   {
-    n: "13",
+    n: "14",
     t: "Prior art, and what is new here",
     b: (
       <p>
@@ -183,7 +199,7 @@ const SECTIONS: Section[] = [
     ),
   },
   {
-    n: "14",
+    n: "15",
     t: "Limits",
     b: (
       <p>
@@ -195,13 +211,15 @@ const SECTIONS: Section[] = [
     ),
   },
   {
-    n: "15",
+    n: "16",
     t: "Exercises",
     b: (
       <ul>
-        <li>Press <b>Prepare as attacker</b> — it reverts on <code>msg.sender</code>.</li>
+        {/*<li>Press <b>Prepare as attacker</b> — it reverts on <code>msg.sender</code>.</li>*/}
+        <li>Deploy, arm, fund, prepare and make. Complete the full payment flow.</li>
+        <li>Prepare gasless and make.</li>
         <li>Prepare, change the recipient box, press Make — it reverts; the note is frozen.</li>
-        <li>Prepare as attacker with a valid p element and watch the commitment flag flip to mismatch.</li>
+        {/*<li>Prepare as attacker with a valid p element and watch the commitment flag flip to mismatch.</li>*/}
         <li>Prepare twice in a row — the second overwrites the first. That is recovery, not a bug.</li>
         <li>Re-arm and confirm the gates change while the master stays the same.</li>
         <li>Re-arm, then make with an element from the previous generation — it fails.</li>
@@ -241,12 +259,12 @@ export function LearnPanel() {
         <h3>Sizing helper</h3>
         <div className="field">
           <label htmlFor="payments">payments</label>
-          <input id="payments" type="number" min={1} value={payments}
-            onChange={(e) => setPayments(Math.max(1, Number(e.target.value)))} />
+          <input id="payments" type="number" min={5} value={payments}
+            onChange={(e) => setPayments(Math.max(5, Number(e.target.value)))} />
         </div>
         <div className="row"><span>prepare chain</span><span>{payments * 3}</span></div>
         <div className="row"><span>make chain</span><span>{payments}</span></div>
-        <div className="row"><span>re-arms</span><span>3</span></div>
+        <div className="row"><span>re-arms</span><span>5</span></div>
         <p className="caption">p is 3× to absorb poisoning; m is 1× because it settles exactly.</p>
       </div>
 
@@ -258,12 +276,13 @@ export function LearnPanel() {
             <tbody>
               <tr><td><code>arm</code></td><td>owner · once</td><td>installs gen 1 gates + maxima</td></tr>
               <tr><td><code>preparePayment</code></td><td>owner + p</td><td>commits H(to,amount), advances p</td></tr>
+              <tr><td><code>preparePaymentWithSig</code></td><td>owner sig + p</td><td>commits H(to,amount), advances p</td></tr>
               <tr><td><code>makePayment</code></td><td>anyone + m</td><td>verifies payload, advances m, pays</td></tr>
-              <tr><td><code>rearm</code></td><td>owner + R</td><td>installs next gen, resets indices</td></tr>
+              <tr><td><code>rearm</code></td><td>permissionles, checks R</td><td>installs next gen, resets indices</td></tr>
               <tr><td><code>fund</code> / <code>receive</code></td><td>anyone</td><td>deposit; frozen on final gen</td></tr>
             </tbody>
           </table>
-          <p className="caption">Errors: <code>NotOwner</code>, <code>AlreadyArmed</code>, <code>NotArmed</code>, <code>NoPending</code>, <code>BadHash</code>, <code>BadPayload</code>, <code>ChainExhausted</code>, <code>LastGeneration</code>, <code>TransferFailed</code>.</p>
+          <p className="caption">Errors: <code>NotOwner</code>, <code>AlreadyArmed</code>, <code>NotArmed</code>, <code>NoPending</code>, <code>BadHash</code>, <code>BadPayload</code>, <code>ChainTooShort</code>, <code>ChainExhausted</code>, <code>LastGeneration</code>, <code>TransferFailed</code>.</p>
         </div>
       </details>
 

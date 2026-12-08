@@ -2,10 +2,13 @@ import { keccak256, encodeAbiParameters, parseAbiParameters } from "viem";
 import type { Address, Hex } from "viem";
 
 const LINK = parseAbiParameters("bytes32 domain, string tag, uint256 generation, uint256 idx, bytes32 w");
-const ADMIN_LINK = parseAbiParameters("bytes32 domain, string tag, uint256 idx, bytes32 nextGp, bytes32 nextGm, bytes32 w");
+const ADMIN_LINK = parseAbiParameters("bytes32 domain, string tag, uint256 idx, bytes32 nextGp, bytes32 nextGm, uint256 maxP, uint256 maxM, bytes32 w");
 const TAIL = parseAbiParameters("bytes32 seed, string tag, uint256 generation");
 const PAYLOAD = parseAbiParameters("address to, uint256 amount");
 const DOMAIN = parseAbiParameters("uint256, address, string");
+
+export const MIN_CHAIN_STEPS = 5;
+export const MIN_P_STEPS = MIN_CHAIN_STEPS * 3; 
 
 function randomBytes(n: number): Hex {
   const b = new Uint8Array(n);
@@ -57,7 +60,7 @@ function tail(seed: Hex, tag: "P" | "M" | "R", generation: bigint): Hex {
     Prototype creates fresh random chains, backup bytes96 key on production
     to generate the chains on demand instead storing chains on local storage.
 */
-export function buildChain(domain: Hex, tag: "P" | "M" | "R", n: number, generation: bigint, tail: Hex): Hex[] {
+export function buildChain(domain: Hex, tag: "P" | "M", n: number, generation: bigint, tail: Hex): Hex[] {
   const e: Hex[] = new Array(n + 1);
   e[n] = tail;
   for (let i = n; i >= 1; i--) {
@@ -67,12 +70,17 @@ export function buildChain(domain: Hex, tag: "P" | "M" | "R", n: number, generat
 }
 
 /** Backward R chain; each link commits the next generation's roots. */
-export function buildAdminChain(domain: Hex, tail: Hex, gates: { gateP: Hex; gateM: Hex }[]): Hex[] {
+export function buildAdminChain(
+  domain: Hex, tail: Hex, gates: { gateP: Hex; gateM: Hex, pMax: number; mMax: number }[]
+): Hex[] {
   const n = gates.length;
   const e: Hex[] = new Array(n + 1);
   e[n] = tail;
   for (let k = n - 1; k >= 0; k--) {
-    e[k] = keccak256(encodeAbiParameters(ADMIN_LINK, [domain, "R", BigInt(k), gates[k].gateP, gates[k].gateM, e[k + 1]]));
+    e[k] = keccak256(encodeAbiParameters(
+      ADMIN_LINK, 
+      [domain, "R", BigInt(k), gates[k].gateP, gates[k].gateM, BigInt(gates[k].pMax), BigInt(gates[k].mMax), e[k + 1]
+    ]));
   }
   return e;
 }
@@ -104,6 +112,9 @@ export function buildVault(
   master: Hex, chainId: bigint, vault: Address, opts: { rearms: number; nP: number; nM: number }
 ): { generations: Generation[]; admin: Hex[] } {
   const { rearms, nP, nM } = opts;
+  if (rearms < MIN_CHAIN_STEPS) throw new Error(`rearms < ${MIN_CHAIN_STEPS}`);
+  if (nP < MIN_P_STEPS) throw new Error(`nP < ${MIN_P_STEPS}`);
+  if (nM < MIN_CHAIN_STEPS) throw new Error(`nM < ${MIN_CHAIN_STEPS}`);
   const domain = domainFor(chainId, vault);
   const { rSeed } = splitMaster(master);
 
@@ -111,7 +122,35 @@ export function buildVault(
   for (let g = 1; g <= rearms + 1; g++) {
     generations.push(buildGeneration(master, chainId, vault, BigInt(g), nP, nM));
   }
-  const gates = generations.slice(1).map((g) => ({ gateP: g.gateP, gateM: g.gateM }));
+  const gates = generations.slice(1).map((g) => ({ 
+    gateP: g.gateP, gateM: g.gateM, pMax: nP, mMax: nM, 
+  }));
   const admin = buildAdminChain(domain, tail(rSeed, "R", 0n), gates);
   return { generations, admin };
+}
+
+export function signPrepare(
+  walletClient: any, address: Address, chainId: bigint, vault: Address, payloadHash: Hex, w: Hex,
+) {
+  return walletClient.signTypedData({
+    account: address,
+    domain: { name: "HashVault", version: "1", chainId, verifyingContract: vault },
+    types: {
+      PreparePaymentWithSig: [
+        { name: "payloadHash", type: "bytes32" },
+        { name: "w", type: "bytes32" },
+      ],
+    },
+    primaryType: "PreparePaymentWithSig",
+    message: { payloadHash, w },
+  });
+}
+
+/** Only valid once rearmIdx == rearmMax. Use the *tracked* vaultBalance(), never
+ *  address.balance — a force-send changes the latter and bricks the drain. */
+export function finalDrainPayload(vaultBalance: bigint, recipient: Address, vault: Address): Hex {
+  if (recipient.toLowerCase() === vault.toLowerCase()) {
+    throw new Error("final recipient must not be the vault");
+  }
+  return hashPayload(recipient, vaultBalance);
 }

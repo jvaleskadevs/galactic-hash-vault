@@ -8,7 +8,8 @@ import { hardhat, sepolia } from "viem/chains";
 import { privateKeyToAccount } from "viem/accounts";
 import { type Hex } from "viem";
 import artifact from "../artifacts/contracts/HashVault.sol/HashVault.json";
-import { buildVault, hashPayload, randomAddress, randomMasterSeed, type Generation } from "../lib/hash-chain";
+import { buildVault, hashPayload, randomAddress, randomMasterSeed, signPrepare, finalDrainPayload,
+  MIN_CHAIN_STEPS, MIN_P_STEPS, type Generation } from "../lib/hash-chain";
 import { Tip } from "./components/Tooltip";
 import { LearnPanel } from "./components/LearnPanel";
 
@@ -17,6 +18,7 @@ const bytecode = artifact.bytecode as `0x${string}`;
 const RPC = "http://127.0.0.1:8545";
 // Hardhat account #1 (attacker). Account #0 is the deployer/owner.
 const ATTACKER_KEY = "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d";
+const ACCOUNT1 = "0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a";
 const STORE = "hcv3.vault";
 
 export default function Page() {
@@ -43,9 +45,9 @@ export default function Page() {
 
   const [to, setTo] = useState("");
   const [amount, setAmount] = useState("0.01");
-  const [prepLen, setPrepLen] = useState(8);
-  const [makeLen, setMakeLen] = useState(8);
-  const [rearms, setRearms] = useState(3);
+  const [prepLen, setPrepLen] = useState(MIN_P_STEPS);
+  const [makeLen, setMakeLen] = useState(MIN_CHAIN_STEPS);
+  const [rearms, setRearms] = useState(MIN_CHAIN_STEPS);
   const [lastTo, setLastTo] = useState("");
   const [committed, setCommitted] = useState(false);
   const [logs, setLogs] = useState<string[]>([]);
@@ -54,6 +56,7 @@ export default function Page() {
   const chain = chainId === 11155111 ? sepolia : hardhat;
   const log = (s: string) => setLogs((l) => [`${new Date().toLocaleTimeString()}  ${s}`, ...l].slice(0, 60));
   const gen = generation >= 1 ? generations[generation - 1] : undefined;
+  const finalGen = generation >= 1 && rearmIdx >= rearmMax;
 
   async function connect() {
     const eth = (window as any).ethereum;
@@ -77,7 +80,8 @@ export default function Page() {
         pub.readContract({ address: a as `0x${string}`, abi, functionName: "rearmMax" }),
         pub.readContract({ address: a as `0x${string}`, abi, functionName: "nextPayloadHash" }),
         pub.readContract({ address: a as `0x${string}`, abi, functionName: "committed" }),
-        pub.getBalance({ address: a as `0x${string}` }),
+        pub.readContract({ address: a as `0x${string}`, abi, functionName: "vaultBalance" }),
+        //pub.getBalance({ address: a as `0x${string}` }),
       ]);
       setGeneration(Number(g)); setPrepIdx(Number(pi)); setMakeIdx(Number(mi)); setRearmIdx(Number(ri));
       setPrepMax(Number(pm)); setMakeMax(Number(mm)); setRearmMax(Number(rm));
@@ -112,11 +116,16 @@ export default function Page() {
 
   function makeChains() {
     if (!addr) return log("deploy first");
+    const nP = Math.max(prepLen, MIN_P_STEPS);
+    const nM = Math.max(makeLen, MIN_CHAIN_STEPS);
+    const nR = Math.max(rearms, MIN_CHAIN_STEPS);
     const m = randomMasterSeed();
     const { generations: gens, admin: adm } = buildVault(m, BigInt(chainId), addr as `0x${string}`, {
-      rearms, nP: prepLen, nM: makeLen,
+      rearms: nR, nP, nM,
     });
-    setMaster(m); setGenerations(gens); setAdmin(adm);
+    setMaster(m); 
+    setGenerations(gens); 
+    setAdmin(adm);
     localStorage.setItem(STORE, JSON.stringify({ addr, master: m, prepLen, makeLen, rearms, generations: gens, admin: adm }));
     log(`built ${rearms + 1} generations · ${prepLen}P/${makeLen}M each`);
   }
@@ -138,18 +147,22 @@ export default function Page() {
     if (!gen) return log("build chains first");
     const w = gen.P[prepIdx + 1];
     if (!w) return log("no prepare element left");
-    const target = asAttacker ? randomAddress() : (to as `0x${string}`);
-    const amt = asAttacker ? parseEther("999") : parseEther(amount);
-    const currentPayloadHash = hashPayload(target, amt);
+    let target = asAttacker ? randomAddress() : (to as `0x${string}`);
+    let amt = asAttacker ? parseEther("999") : parseEther(amount);
+    let currentPayloadHash = hashPayload(target, amt);
     setBusy(true);
     try {
-      let h: `0x${string}`;
+      let h: `0x${string}` = '0x';
       if (asAttacker) {
         const acct = privateKeyToAccount(ATTACKER_KEY as `0x${string}`);
         const aw = createWalletClient({ account: acct, chain, transport: http(RPC) });
         h = await aw.writeContract({
           address: addr as `0x${string}`, abi, functionName: "preparePayment", args: [currentPayloadHash, w],
         });
+      } else if (finalGen) {
+        target = to as `0x${string}`; 
+        amt = bal;
+        currentPayloadHash = finalDrainPayload(bal, target, addr as `0x${string}`);
       } else {
         h = await wallet.writeContract({
           address: addr as `0x${string}`, abi, functionName: "preparePayment", args: [currentPayloadHash, w], account, chain,
@@ -160,6 +173,33 @@ export default function Page() {
       if (!asAttacker) { setLastTo(target); setLastAmount(amt); log(`prepared -> ${target}`); }
       else log(`attacker prepare -> ${target}`);
     } catch (e: any) { log(`${asAttacker ? "attacker " : ""}prepare reverted: ${e.shortMessage ?? e.message}`); }
+    setBusy(false);
+  }
+  
+  async function prepareGasless() {
+    if (!gen || !wallet || !addr) return;
+    const w = gen.P[prepIdx + 1];
+    if (!w) return log("no prepare element left");
+    let target: `0x${string}`, amt: bigint, ph: Hex;
+    try {
+      target = to as `0x${string}`;
+      if (finalGen) { amt = bal; ph = finalDrainPayload(bal, target, addr as `0x${string}`); }
+      else { amt = parseEther(amount); ph = hashPayload(target, amt); }
+    } catch (e: any) { return log(e.message); }
+    setBusy(true);
+    try {
+      const sig = await signPrepare(wallet, account!, BigInt(chainId), addr as `0x${string}`, ph, w);
+      const relayer = createWalletClient({
+        account: privateKeyToAccount(ACCOUNT1 as `0x${string}`), chain, transport: http(RPC),
+      });
+      const h = await relayer.writeContract({
+        address: addr as `0x${string}`, abi, functionName: "preparePaymentWithSig", args: [ph, w, sig],
+      });
+      await pub.waitForTransactionReceipt({ hash: h });
+      await refresh(addr);
+      setLastTo(target); setLastAmount(amt);
+      log(`gasless prepare via relayer -> ${relayer.account.address}`);
+    } catch (e: any) { log(`gasless prepare: ${e.shortMessage ?? e.message}`); }
     setBusy(false);
   }
 
@@ -280,7 +320,7 @@ export default function Page() {
                       prepare length
                     </Tip>
                   </label>
-                  <input id="prepLen" type="number" min={1} value={prepLen}
+                  <input id="prepLen" type="number" min={MIN_P_STEPS} value={prepLen}
                     onChange={(e) => setPrepLen(Number(e.target.value))} />
                 </div>
                 <div className="field">
@@ -289,7 +329,7 @@ export default function Page() {
                       make length
                     </Tip>
                   </label>
-                  <input id="makeLen" type="number" min={1} value={makeLen}
+                  <input id="makeLen" type="number" min={MIN_CHAIN_STEPS} value={makeLen}
                     onChange={(e) => setMakeLen(Number(e.target.value))} />
                 </div>
                 <div className="field">
@@ -298,7 +338,7 @@ export default function Page() {
                       re-arms
                     </Tip>
                   </label>
-                  <input id="rearms" type="number" min={0} value={rearms}
+                  <input id="rearms" type="number" min={MIN_CHAIN_STEPS} value={rearms}
                     onChange={(e) => setRearms(Number(e.target.value))} />
                 </div>
               </div>
@@ -349,8 +389,8 @@ export default function Page() {
                 Re-arm to next generation
               </button>
               <p className="note">
-                <b>rearm</b> is owner-gated and checks the next R element. The next gates are
-                hashed <em>into</em> that check, so a front-runner replaying the secret must
+                <b>rearm</b> is permissionless and checks the next R element. The next gates and limits
+                are hashed <em>into</em> that check, so a front-runner replaying the secret must
                 carry the same gates or revert. It also resets both indices and clears any
                 pending note.
               </p>
@@ -360,7 +400,7 @@ export default function Page() {
           <section className="step">
             <div className="step-head">
               <span className="step-num">03</span>
-              <h2>Prepare — owner only</h2>
+              <h2>Prepare</h2>
             </div>
             <p className="step-desc">
               <code>preparePayment(payloadHash, w)</code> advances the prepare chain and stores{" "}
@@ -389,15 +429,27 @@ export default function Page() {
               </div>
               <div className="btn-row">
                 <button className="btn" onClick={() => prepare(false)} disabled={busy || !addr || !gen}>Prepare</button>
+                <button className="btn btn-ghost" onClick={prepareGasless} disabled={busy || !addr || !gen}>
+                  Prepare gasless (relayer)
+                </button>
+                {/*
                 <button className="btn btn-ghost" onClick={() => prepare(true)} disabled={busy || !addr || !gen}>
                   Prepare as attacker (#1)
                 </button>
+                */}
               </div>
+              {/*
               <p className="note">
                 <b>Attacker path.</b> Submitted from Hardhat account #1 with a random
                 recipient and 999 ETH. It reverts at the <code>msg.sender</code> check before
                 the hash is even evaluated — a copied p element is inert from the wrong
                 address.
+              </p>
+              */}
+              <p className="note">
+                <b>Relayer path.</b> Signed by owner and submitted from Hardhat account #2. 
+                It helps vault owner to call <code>prepare</code> after an attacker
+                sweep the ETH for the gas. It is as safe as calling prepare.
               </p>
             </div>
           </section>
